@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f4f2ec">
+<meta name="apple-mobile-web-app-title" content="風">
+<meta name="mobile-web-app-capable" content="yes">
+<title>自然轉譯 · 風 · 繪畫</title>
+<meta name="claude:search" content="A clean blank drawing page, like a minimal paint program, made for an iPad. Draw or swipe freely with a finger; a small three by three panel in the corner shows nine branches with leaves that sway in the direction you draw, as a preview of a physical wind installation. Light paper background, dark green ink, symbols instead of text.">
+<style>
+:root{color-scheme:light;--paper:#f4f2ec;--ink:#2e4636;--dim:#8b8f86;--line:rgba(0,0,0,.09)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:var(--paper);overflow:hidden;overscroll-behavior:none}
+body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;font:13px/1.3 ui-monospace,Menlo,Consolas,monospace}
+canvas{position:fixed;display:block}
+#paint{inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#view{pointer-events:none;border-radius:16px;box-shadow:0 10px 40px rgba(20,35,25,.22)}
+.tools{position:fixed;left:calc(14px + env(safe-area-inset-left));top:calc(14px + env(safe-area-inset-top));display:flex;flex-direction:column;gap:10px}
+.btn{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:rgba(255,255,255,.7);color:var(--dim);display:grid;place-items:center;cursor:pointer;padding:0;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);transition:color .2s,background .2s}
+.btn svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.btn:active{background:#fff;color:var(--ink)}
+.btn.on{color:var(--ink);background:#fff}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="paint"></canvas>
+<canvas id="view"></canvas>
+<div class="tools">
+  <button class="btn" id="bClear" aria-label="clear">
+    <svg viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>
+  </button>
+  <button class="btn on" id="bView" aria-label="preview">
+    <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3.5" width="4.5" height="4.5" rx="1"/><rect x="16" y="3.5" width="4.5" height="4.5" rx="1"/><rect x="3.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3.5" y="16" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16" width="4.5" height="4.5" rx="1"/><rect x="16" y="16" width="4.5" height="4.5" rx="1"/></svg>
+  </button>
+</div>
+
+<script>
+(()=>{
+const paint=document.getElementById('paint'),pc=paint.getContext('2d');
+const view=document.getElementById('view'),vc=view.getContext('2d');
+let W=0,H=0,DPR=1,VS=0,showView=true;
+const N=3,MAXTH=.78;
+const cells=[];
+for(let i=0;i<9;i++)cells.push({th:0,w:0,ph:Math.random()*6.28,fl:Math.random()*6.28,tone:Math.random(),out:0,j:Array.from({length:54},()=>Math.random()*2-1)});
+const puffs=[];          // 座標用 0..1（整張畫布），速度用 px/s
+const ptr=new Map();
+let autoNote=0;
+
+// ---- 版面 ----
+let saved=null;           // 畫布大小改變時保留筆跡
+function resize(){
+  const old=document.createElement('canvas');
+  if(paint.width){old.width=paint.width;old.height=paint.height;old.getContext('2d').drawImage(paint,0,0)}
+  DPR=Math.min(devicePixelRatio||1,2);
+  W=innerWidth;H=innerHeight;
+  paint.width=W*DPR;paint.height=H*DPR;
+  pc.setTransform(DPR,0,0,DPR,0,0);
+  pc.fillStyle='#f4f2ec';pc.fillRect(0,0,W,H);
+  if(old.width)pc.drawImage(old,0,0,old.width,old.height,0,0,old.width/DPR,old.height/DPR);
+  VS=Math.round(Math.max(190,Math.min(300,Math.min(W,H)*.36)));
+  view.width=VS*DPR;view.height=VS*DPR;
+  view.style.width=VS+'px';view.style.height=VS+'px';
+  view.style.right='calc(16px + env(safe-area-inset-right))';
+  view.style.bottom='calc(16px + env(safe-area-inset-bottom))';
+  view.style.display=showView?'block':'none';
+}
+addEventListener('resize',resize);resize();
+
+// ---- 畫畫：像小畫家一樣自由畫 ----
+function drawSeg(p,x,y,w){
+  pc.strokeStyle='#2e4636';pc.lineCap='round';pc.lineJoin='round';
+  pc.lineWidth=w;
+  pc.beginPath();
+  const mx=(p.x+x)/2,my=(p.y+y)/2;
+  pc.moveTo(p.mx,p.my);
+  pc.quadraticCurveTo(p.x,p.y,mx,my);
+  pc.stroke();
+  p.mx=mx;p.my=my;
+}
+paint.addEventListener('pointerdown',e=>{
+  paint.setPointerCapture(e.pointerId);
+  const p={x:e.clientX,y:e.clientY,mx:e.clientX,my:e.clientY,t:performance.now(),w:6};
+  ptr.set(e.pointerId,p);
+  pc.fillStyle='#2e4636';pc.beginPath();pc.arc(p.x,p.y,3,0,6.283);pc.fill();
+});
+paint.addEventListener('pointermove',e=>{
+  const p=ptr.get(e.pointerId);if(!p)return;
+  const evs=e.getCoalescedEvents?e.getCoalescedEvents():[e];
+  for(const ev of (evs.length?evs:[e])){
+    const now=performance.now(),dt=Math.max(6,now-p.t)/1000;
+    const dx=ev.clientX-p.x,dy=ev.clientY-p.y,d=Math.hypot(dx,dy);
+    if(d<1.2)continue;
+    let vx=dx/dt,vy=dy/dt;const sp=Math.hypot(vx,vy),cap=2400;
+    if(sp>cap){vx*=cap/sp;vy*=cap/sp}
+    const target=Math.max(2.5,9-sp/260);          // 慢慢畫比較粗，快速劃過比較細
+    p.w+=(target-p.w)*.25;
+    drawSeg(p,ev.clientX,ev.clientY,p.w);
+    // 筆跡也是風：往筆畫前進的方向吹
+    if(sp>50)puffs.push({u:ev.clientX/W,v:ev.clientY/H,vx:vx*.6,vy:vy*.6,t:0,str:Math.min(1,sp/800)});
+    if(puffs.length>50)puffs.shift();
+    p.x=ev.clientX;p.y=ev.clientY;p.t=now;
+  }
+});
+const up=e=>{
+  const p=ptr.get(e.pointerId);
+  if(p){pc.strokeStyle='#2e4636';pc.lineWidth=p.w;pc.lineCap='round';pc.beginPath();pc.moveTo(p.mx,p.my);pc.lineTo(p.x,p.y);pc.stroke()}
+  ptr.delete(e.pointerId);
+};
+paint.addEventListener('pointerup',up);paint.addEventListener('pointercancel',up);
+
+document.getElementById('bClear').addEventListener('click',()=>{
+  pc.setTransform(DPR,0,0,DPR,0,0);pc.fillStyle='#f4f2ec';pc.fillRect(0,0,W,H);
+  puffs.length=0;cells.forEach(c=>{c.th=0;c.w=0});
+});
+const bView=document.getElementById('bView');
+bView.addEventListener('click',()=>{showView=!showView;view.style.display=showView?'block':'none';bView.classList.toggle('on',showView)});
+
+// ---- 九個裝置的物理 ----
+function step(dt){
+  for(let k=puffs.length-1;k>=0;k--){
+    const p=puffs[k];p.t+=dt;p.u+=p.vx*dt/W;p.v+=p.vy*dt/H;
+    if(p.t>1.8||p.u<-.4||p.u>1.4||p.v<-.4||p.v>1.4)puffs.splice(k,1);
+  }
+  const sig=.27;                                  // 風團影響範圍（畫布寬的比例）
+  for(let i=0;i<9;i++){
+    const c=cells[i],cu=((i%N)+.5)/N,cv=(Math.floor(i/N)+.5)/N;
+    let wx=0,wy=0;
+    for(const p of puffs){
+      const du=cu-p.u,dv=cv-p.v;
+      const g=Math.exp(-(du*du+dv*dv)/(2*sig*sig))*Math.exp(-p.t/1.0)*p.str;
+      wx+=p.vx*g;wy+=p.vy*g;
+    }
+    const dx=Math.sin(c.th),dy=-Math.cos(c.th);
+    const torque=(dx*wy-dy*wx)*.0085;
+    const a=torque-26*c.th-3.1*c.w;
+    c.w+=a*dt;c.th+=c.w*dt;
+    if(c.th>MAXTH){c.th=MAXTH;c.w*=-.2}
+    if(c.th<-MAXTH){c.th=-MAXTH;c.w*=-.2}
+  }
+}
+
+// ---- 右下角：九個裝置的預覽 ----
+function leafPath(g,len,wid){
+  g.beginPath();g.moveTo(0,0);
+  g.bezierCurveTo(len*.2,-wid*1.05,len*.72,-wid*.9,len,0);
+  g.bezierCurveTo(len*.72,wid*.9,len*.2,wid*1.05,0,0);g.closePath();
+}
+function drawCell(i,time,s,ox,oy){
+  const c=cells[i];
+  const x0=ox+4,y0=oy+4,w=s-8;
+  vc.save();
+  vc.beginPath();vc.roundRect(x0,y0,w,w,s*.08);
+  vc.fillStyle='#181818';vc.fill();
+  vc.strokeStyle='rgba(255,255,255,.07)';vc.lineWidth=1;vc.stroke();
+  vc.clip();
+  const trem=Math.sin(time*6.283*3+c.ph)*.012;     // 很輕的背景微顫
+  const th=c.th+trem;c.out=th;
+  vc.translate(ox+s/2,oy+s/2+s*.2);
+  vc.fillStyle='#262626';vc.beginPath();vc.roundRect(-s*.075,-s*.075,s*.15,s*.15,s*.025);vc.fill();
+  const L=s*.3,tip=th-c.w*.07;
+  const mx=Math.sin(th)*L*.55,my=-Math.cos(th)*L*.55;
+  const tx=mx+Math.sin(tip)*L*.5,ty=my-Math.cos(tip)*L*.5;
+  vc.lineCap='round';vc.strokeStyle='#8a8a8a';vc.lineWidth=Math.max(1.5,s*.018);
+  vc.beginPath();vc.moveTo(0,0);vc.quadraticCurveTo(mx,my,tx,ty);vc.stroke();
+  // 蘆葦草穗：細長的羽毛，順著枝條末端往外展開
+  vc.save();vc.translate(tx,ty);
+  const flut=Math.sin(time*7+c.fl)*.03+c.w*.04;
+  vc.rotate(tip-Math.PI/2+flut);
+  const P=s*.36,n=54,bend=Math.max(-.3,Math.min(.3,-c.w*.06))+Math.sin(time*5+c.fl)*.015;
+  vc.lineCap='round';
+  for(let k=0;k<n;k++){
+    const t=(k+1)/n,ax=t*P,ay=t*t*P*bend;
+    const bl=P*.26*Math.pow(Math.sin(Math.PI*Math.pow(t,.72)),.9)+P*.012;
+    const j=c.j[k];
+    const a=.5-.22*t+j*.1,len=bl*(1+j*.18);
+    const al=(.28+.5*Math.sin(Math.PI*Math.pow(t,.8)))*(.8+c.tone*.2);
+    const g=Math.round(205+j*20);
+    vc.strokeStyle=`rgba(${g},${g},${g},${al})`;
+    vc.lineWidth=Math.max(.6,s*.0055);
+    vc.beginPath();
+    vc.moveTo(ax,ay);vc.lineTo(ax+Math.cos(a)*len,ay+Math.sin(a)*len+len*bend*.4);
+    vc.moveTo(ax,ay);vc.lineTo(ax+Math.cos(a)*len,ay-Math.sin(a)*len+len*bend*.4);
+    vc.stroke();
+  }
+  vc.strokeStyle='rgba(225,225,225,.85)';vc.lineWidth=Math.max(1,s*.009);
+  vc.beginPath();vc.moveTo(0,0);vc.quadraticCurveTo(P*.5,P*.25*bend,P,P*bend);vc.stroke();
+  vc.restore();
+  vc.restore();
+}
+function drawView(time){
+  if(!showView)return;
+  vc.setTransform(DPR,0,0,DPR,0,0);
+  vc.clearRect(0,0,VS,VS);
+  vc.fillStyle='#0e0e0e';vc.beginPath();vc.roundRect(0,0,VS,VS,16);vc.fill();
+  const pad=6,s=(VS-pad*2)/N;
+  for(let i=0;i<9;i++){
+    vc.setTransform(DPR,0,0,DPR,0,0);
+    drawCell(i,time,s,pad+(i%N)*s,pad+Math.floor(i/N)*s);
+  }
+}
+
+// ---- 沒人畫的時候，預覽自己吹一陣，讓老師一眼就看懂 ----
+let lastTouch=performance.now();
+paint.addEventListener('pointerdown',()=>{lastTouch=performance.now()});
+paint.addEventListener('pointermove',()=>{lastTouch=performance.now()});
+function autoGust(now,dt){
+  if(now-lastTouch<6000||ptr.size)return;
+  autoNote-=dt;if(autoNote>0)return;
+  autoNote=4.5;
+  const side=Math.floor(Math.random()*4);
+  const sp=520;
+  const t=Math.random();
+  const o=[{u:-.15,v:t,vx:sp,vy:0},{u:1.15,v:t,vx:-sp,vy:0},{u:t,v:-.15,vx:0,vy:sp},{u:t,v:1.15,vx:0,vy:-sp}][side];
+  puffs.push({u:o.u,v:o.v,vx:o.vx*W/W,vy:o.vy,t:0,str:.8});
+}
+
+let prev=performance.now();
+function loop(now){
+  const dt=Math.min(.033,(now-prev)/1000);prev=now;
+  autoGust(now,dt);
+  step(dt);
+  drawView(now/1000);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
